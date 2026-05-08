@@ -4,9 +4,11 @@ import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import es.csic.getsensordata.R
+import es.csic.getsensordata.data_sensors.definition.DataSensor
 
 private const val ITEM_VIEW_TYPE_DATA_SENSORS_HEADER = 0
 private const val ITEM_VIEW_TYPE_DATA_SENSOR = 1
@@ -81,8 +83,9 @@ class DataSensorsRecyclerViewAdapter(val dataSensorsRecyclerViewItems: DataSenso
                 var extendedStatus = ""
                 var isAvailable = false
                 var showExtendedStatus = false
+                var dataSensor: DataSensor? = null
                 if (dataSensorsRecyclerViewItem is DataSensorsRecyclerViewItemDataSensor) {
-                    val dataSensor = dataSensorsRecyclerViewItem.dataSensor
+                    dataSensor = dataSensorsRecyclerViewItem.dataSensor
                     description = dataSensor.getDescription()
                     features = dataSensor.getFeatures()
                     isAvailable = dataSensor.isAvailable
@@ -108,7 +111,8 @@ class DataSensorsRecyclerViewAdapter(val dataSensorsRecyclerViewItems: DataSenso
                     isAvailable,
                     showSensorFeatures,
                     showSensorRealTimeData,
-                    showExtendedStatus
+                    showExtendedStatus,
+                    dataSensor
                 )
             }
             is DataSensorSmartphoneDetailsViewHolder -> {
@@ -154,6 +158,8 @@ class DataSensorsRecyclerViewAdapter(val dataSensorsRecyclerViewItems: DataSenso
 
         private val descriptionTextView: TextView =
             itemView.findViewById(R.id.dataSensorDescriptionTextView)
+        private val saveInLogCheckBox: CheckBox =
+            itemView.findViewById(R.id.dataSensorSaveInLogCheckBox)
         private val featuresTextView: TextView =
             itemView.findViewById(R.id.dataSensorFeaturesTextView)
         private val statusTextView: TextView =
@@ -169,7 +175,8 @@ class DataSensorsRecyclerViewAdapter(val dataSensorsRecyclerViewItems: DataSenso
             isAvailable: Boolean,
             showSensorFeatures: Boolean,
             showSensorRealTimeData: Boolean,
-            showExtendedStatus: Boolean
+            showExtendedStatus: Boolean,
+            dataSensor: DataSensor?
         ) {
             Log.d(
                 Tag,
@@ -181,13 +188,25 @@ class DataSensorsRecyclerViewAdapter(val dataSensorsRecyclerViewItems: DataSenso
                         "isAvailable=$isAvailable, " +
                         "showSensorFeatures=$showSensorFeatures, " +
                         "showSensorRealTimeData=$showSensorRealTimeData, " +
-                        "showExtendedStatus=$showExtendedStatus)"
+                        "showExtendedStatus=$showExtendedStatus, " +
+                        "dataSensor=$dataSensor)"
             )
 
             descriptionTextView.text = description
             featuresTextView.text = features
             statusTextView.text = status
             extendedStatusTextView.text = extendedStatus
+
+            saveInLogCheckBox.setOnCheckedChangeListener(null)
+            if (dataSensor != null) {
+                saveInLogCheckBox.visibility = View.VISIBLE
+                saveInLogCheckBox.isChecked = dataSensor.enabledForLog
+                saveInLogCheckBox.setOnCheckedChangeListener { _, isChecked ->
+                    dataSensor.enabledForLog = isChecked
+                }
+            } else {
+                saveInLogCheckBox.visibility = View.GONE
+            }
 
             if (isAvailable) {
                 descriptionTextView.setBackgroundColor(colorSensorAvailable)

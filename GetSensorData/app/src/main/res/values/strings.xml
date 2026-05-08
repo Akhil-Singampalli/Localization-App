@@ -91,11 +91,14 @@
     <!-- Log -->
     <string name="savingSensorData">Saving sensor data</string>
     <string name="endOfSaving">End of Saving</string>
+    <string name="saveSensorInLog">Save in log</string>
 
     <!-- Mark Position -->
     <string name="markPositionFirst">Mark First Position</string>
     <string name="markPositionNext">Mark Next Position #%1$d</string>
     <string name="markPositionStartSaving">"Not marked. Start saving first"</string>
+    <string name="sampleFirst">Sample #1</string>
+    <string name="sampleNext">Sample #%1$d</string>
 
     <!-- Stop Saving -->
     <string name="stopSaving">Stop Saving.\n %1$s s</string>

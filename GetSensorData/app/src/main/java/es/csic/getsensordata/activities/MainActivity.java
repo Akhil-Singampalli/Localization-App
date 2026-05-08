@@ -3,6 +3,7 @@ package es.csic.getsensordata.activities;
 
 import android.app.PendingIntent;
 import android.bluetooth.BluetoothDevice;
+import android.content.ContentValues;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -14,11 +15,14 @@ import android.graphics.ImageFormat;
 import android.hardware.SensorManager;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Debug;
 import android.os.Environment;
 import android.os.Handler;
 import android.preference.PreferenceManager;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -43,6 +47,7 @@ import org.jetbrains.annotations.NotNull;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -125,13 +130,17 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
     IMUXDataSensor imuxDataSensor;
 
     String bluetooth4FeaturesText;
+    String latestIBeaconLogLine = "";
+    String latestEddystoneLogLine = "";
 
     OutputStreamWriter outputStreamWriter;
+    String currentLogFileLocation = "";
 
     long startingTimestampNanoseconds = 0;
     long timestampNanoseconds;
     double timestampSeconds;
     long positionCounter = 0;
+    long sampleCounter = 0;
     double timestamp_Imul_last_update = 0;
     double updateInterval = 0.25;   // update screen with measurements every 0.25 seconds (4 Hz)
 
@@ -174,6 +183,7 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
         setShowSensorFeaturesToggleButtonHandler();
         setShowRealTimeDataToggleButtonHandler();
         setSaveLogToggleButtonHandler();
+        setSampleButtonHandler();
         setMarkPositionButtonHandler();
 
         accelerometerDataSensor = new AccelerometerDataSensor(this, updateInterval);
@@ -616,6 +626,138 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
         toast.show();
     }
 
+    private boolean isLogFileOpen() {
+        return binding.saveLogToggleButton.isChecked() && outputStreamWriter != null;
+    }
+
+    private double getTimestampSecondsFromStart() {
+        long currentTimestampNanoseconds = System.nanoTime();
+        if (currentTimestampNanoseconds >= startingTimestampNanoseconds) {
+            timestampNanoseconds = currentTimestampNanoseconds - startingTimestampNanoseconds;
+        } else {
+            timestampNanoseconds = (currentTimestampNanoseconds - startingTimestampNanoseconds) + Long.MAX_VALUE;
+        }
+        timestampSeconds = ((double) (timestampNanoseconds)) * 1e-9;
+        return timestampSeconds;
+    }
+
+    private boolean isDataSensorEnabledForLog(DataSensor dataSensor) {
+        switch (dataSensor.getType()) {
+            case RadioFrequencyIdentification:
+                return rfidDataSensor.getEnabledForLog();
+            case InertialMeasurementUnitIMUX:
+                return imuxDataSensor.getEnabledForLog();
+            default:
+                return dataSensor.getEnabledForLog();
+        }
+    }
+
+    private void writeDataSensorStatusToLog(DataSensor dataSensor) {
+        if (!isLogFileOpen() || !isDataSensorEnabledForLog(dataSensor)) {
+            return;
+        }
+
+        try {
+            String logLine = dataSensor.getStatus(DataSensorStatusDestination.Log);
+            if (!logLine.equals("")) {
+                outputStreamWriter.write(logLine);
+            }
+        } catch (IOException exception) {
+            Log.d(Tag, "- error writing sensor data to log file");
+            exception.printStackTrace();
+        } catch (Exception exception) {
+            Log.d(Tag, "- sensor data was not ready for log");
+            exception.printStackTrace();
+        }
+    }
+
+    private void writeCurrentSampleToLog() {
+        if (!isLogFileOpen()) {
+            Toast.makeText(getApplicationContext(), getString(R.string.markPositionStartSaving), Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        try {
+            sampleCounter += 1;
+            double timestampSeconds = getTimestampSecondsFromStart();
+            outputStreamWriter.write(String.format(Locale.US, "\nSAMP;%.3f;%d;%d", timestampSeconds, positionCounter, sampleCounter));
+
+            writeDataSensorStatusToLog(accelerometerDataSensor);
+            writeDataSensorStatusToLog(gyroscopeDataSensor);
+            writeDataSensorStatusToLog(magneticFieldDataSensor);
+            writeDataSensorStatusToLog(pressureDataSensor);
+            writeDataSensorStatusToLog(lightDataSensor);
+            writeDataSensorStatusToLog(proximityDataSensor);
+            writeDataSensorStatusToLog(relativeHumidityDataSensor);
+            writeDataSensorStatusToLog(ambientTemperatureDataSensor);
+            writeDataSensorStatusToLog(rotationVectorDataSensor);
+            writeDataSensorStatusToLog(cameraDataSensor);
+            writeDataSensorStatusToLog(gnssDataSensor);
+            writeDataSensorStatusToLog(wiFiDataSensor);
+            if (!bleEnabled) {
+                writeDataSensorStatusToLog(bluetoothDataSensor);
+            }
+            writeDataSensorStatusToLog(soundDataSensor);
+
+            if (bleEnabled && bleDataSensor.getEnabledForLog()) {
+                if (!latestIBeaconLogLine.equals("")) {
+                    outputStreamWriter.write(latestIBeaconLogLine);
+                }
+                if (!latestEddystoneLogLine.equals("")) {
+                    outputStreamWriter.write(latestEddystoneLogLine);
+                }
+            }
+
+            if (rfidDataSensor.getEnabledForLog()) {
+                for (RFIDM220Reader rfidM220Reader : rfidM220Readers) {
+                    writeDataSensorStatusToLog(rfidM220Reader);
+                }
+            }
+            if (imuxDataSensor.getEnabledForLog() && mXSens != null) {
+                writeDataSensorStatusToLog(mXSens);
+            }
+
+            outputStreamWriter.flush();
+            binding.sampleButton.setText(getString(R.string.sampleNext, sampleCounter + 1));
+        } catch (IOException exception) {
+            Log.d(Tag, "- error writing sample to log file");
+            exception.printStackTrace();
+        }
+    }
+
+    private OutputStreamWriter openLogFileWriter(String fileName) throws IOException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues contentValues = new ContentValues();
+            contentValues.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            contentValues.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+            contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/LogFiles_GetSensorData");
+
+            Uri uri = getContentResolver().insert(MediaStore.Files.getContentUri("external"), contentValues);
+            if (uri == null) {
+                throw new IOException("Could not create log file in Documents");
+            }
+
+            OutputStream outputStream = getContentResolver().openOutputStream(uri);
+            if (outputStream == null) {
+                throw new IOException("Could not open log file in Documents");
+            }
+
+            currentLogFileLocation = "Documents/LogFiles_GetSensorData/" + fileName;
+            Log.d(Tag, "- media store log file opened for writing: " + currentLogFileLocation);
+            return new OutputStreamWriter(outputStream);
+        }
+
+        File path = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS + "/LogFiles_GetSensorData");
+        Log.d(Tag, "- path: " + path);
+        if (path.mkdirs()) {
+            Log.d(Tag, "- path created");
+        }
+        File file = new File(path.getAbsolutePath(), fileName);
+        currentLogFileLocation = file.getAbsolutePath();
+        Log.d(Tag, "- public documents log file opened for writing: " + currentLogFileLocation);
+        return new OutputStreamWriter(new FileOutputStream(file));
+    }
+
     // endregion
 
     // region Button Handling
@@ -691,6 +833,12 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
                     Log.d(Tag, "- starting timestamp: " + startingTimestampNanoseconds + " ns");
 
                     timestamp_Imul_last_update = 0;
+                    positionCounter = 0;
+                    sampleCounter = 0;
+                    latestIBeaconLogLine = "";
+                    latestEddystoneLogLine = "";
+                    binding.markPositionButton.setText(getString(R.string.markPositionFirst));
+                    binding.sampleButton.setText(getString(R.string.sampleFirst));
 
                     accelerometerDataSensor.setEpoch(startingTimestampNanoseconds);
                     gyroscopeDataSensor.setEpoch(startingTimestampNanoseconds);
@@ -707,23 +855,41 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
                 SimpleDateFormat simpleDateFormat = new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss", Locale.US);
                 Date currentDate = new Date();
                 String formattedCurrentDate = simpleDateFormat.format(currentDate);
+                String fileName = "logfile_" + formattedCurrentDate + ".txt";
 
                 try {
-                    if (externalStorageAvailable) {
-                        File path = Environment.getExternalStoragePublicDirectory("LogFiles_GetSensorData");
-                        Log.d(Tag, "- path: " + path);
-                        if (path.mkdirs()) {
-                            Log.d(Tag, "- path created");
+                    outputStreamWriter = null;
+                    currentLogFileLocation = "";
+
+                    if (externalStorageAvailable && externalStorageWriteable) {
+                        try {
+                            outputStreamWriter = openLogFileWriter(fileName);
+                        } catch (Exception exception) {
+                            Log.d(Tag, "- public documents log file could not be opened, trying app external storage");
+                            exception.printStackTrace();
                         }
-                        File file = new File(path.getAbsolutePath(), "logfile_" + formattedCurrentDate + ".txt");
-                        outputStreamWriter = new OutputStreamWriter(new FileOutputStream(file));
-                        Log.d(Tag, "- external log file opened for writing");
-                    } else {
-                        outputStreamWriter = new OutputStreamWriter(openFileOutput("logfile_" + formattedCurrentDate + ".txt", Context.MODE_PRIVATE));
+                    }
+
+                    if (outputStreamWriter == null) {
+                        File path = getExternalFilesDir("LogFiles_GetSensorData");
+                        if (path != null) {
+                            if (path.mkdirs()) {
+                                Log.d(Tag, "- app external path created");
+                            }
+                            File file = new File(path.getAbsolutePath(), fileName);
+                            outputStreamWriter = new OutputStreamWriter(new FileOutputStream(file));
+                            currentLogFileLocation = file.getAbsolutePath();
+                            Log.d(Tag, "- app external log file opened for writing");
+                        }
+                    }
+
+                    if (outputStreamWriter == null) {
+                        outputStreamWriter = new OutputStreamWriter(openFileOutput(fileName, Context.MODE_PRIVATE));
+                        currentLogFileLocation = "App private files/" + fileName;
                         Log.d(Tag, "- internal log file opened for writing");
                     }
 
-                    Toast.makeText(getApplicationContext(), getString(R.string.savingSensorData), Toast.LENGTH_SHORT).show();
+                    Toast.makeText(getApplicationContext(), getString(R.string.savingSensorData) + ": " + currentLogFileLocation, Toast.LENGTH_LONG).show();
 
                     outputStreamWriter.write("% LogFile created by the 'GetSensorData' App for Android.");
                     outputStreamWriter.write("\n% Date of creation: " + currentDate.toString());
@@ -755,13 +921,20 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
                     outputStreamWriter.write("\n% IMU XSens data:     \t'IMUX;AppTimestamp(s);SensorTimestamp(s);Counter;Acc_X(m/s^2);Acc_Y(m/s^2);Acc_Z(m/s^2);Gyr_X(rad/s);Gyr_Y(rad/s);Gyr_Z(rad/s);Mag_X(uT);;Mag_Y(uT);Mag_Z(uT);Roll(deg);Pitch(deg);Yaw(deg);Quat(1);Quat(2);Quat(3);Quat(4);Pressure(mbar);Temp(Celsius)'");
                     outputStreamWriter.write("\n% IMU MIMU22BT data:  \t'IMUI;AppTimestamp(s);Packet_count;Step_Counter;delta_X(m);delta_Y(m);delta_Z(m);delta_theta(degrees);Covariance4x4[1:10]'");
                     outputStreamWriter.write("\n% POSI Reference:    	\t'POSI;Timestamp(s);Counter;Latitude(degrees); Longitude(degrees);floor ID(0,1,2..4);Building ID(0,1,2..3);'");
+                    outputStreamWriter.write("\n% Sample marker:      \t'SAMP;Timestamp(s);PositionCounter;SampleCounter;'");
                     outputStreamWriter.write("\n% ");
                     outputStreamWriter.write("\n% Note that there are two timestamps: ");
                     outputStreamWriter.write("\n%  -'AppTimestamp' is set by the Android App as data is read. It is not representative of when data is actually captured by the sensor (but has a common time reference for all sensors)");
                     outputStreamWriter.write("\n%  -'SensorTimestamp' is set by the sensor itself (the delta_time=SensorTimestamp(k)-SensorTimestamp(k-1) between two consecutive samples is an accurate estimate of the sampling interval). This timestamp is better for integrating inertial data. \n");
+                    outputStreamWriter.flush();
                 } catch (Exception exception) {
                     Log.d(Tag, "- error writing data to log file");
                     exception.printStackTrace();
+                    outputStreamWriter = null;
+                    currentLogFileLocation = "";
+                    binding.saveLogToggleButton.setChecked(false);
+                    Toast.makeText(getApplicationContext(), getString(R.string.markPositionStartSaving), Toast.LENGTH_SHORT).show();
+                    return;
                 }
 
                 // Start timer in charge of showing how long the app has been saving to a log file
@@ -778,13 +951,19 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
                 }
             } else {
                 // Stop timer in charge of showing how long the app has been saving to a log file
-                secondsLoggingTimer.cancel();
+                if (secondsLoggingTimer != null) {
+                    secondsLoggingTimer.cancel();
+                }
 
                 Log.d(Tag, "- stop logging, close file");
                 try {
                     startingTimestampNanoseconds = 0;
-                    outputStreamWriter.close();
-                    Toast.makeText(getApplicationContext(), getString(R.string.endOfSaving), Toast.LENGTH_SHORT).show();
+                    if (outputStreamWriter != null) {
+                        outputStreamWriter.flush();
+                        outputStreamWriter.close();
+                    }
+                    outputStreamWriter = null;
+                    Toast.makeText(getApplicationContext(), getString(R.string.endOfSaving) + ": " + currentLogFileLocation, Toast.LENGTH_LONG).show();
                 } catch (Exception exception) {
                     Log.d(Tag, "- error closing log file");
                     exception.printStackTrace();
@@ -801,6 +980,17 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
         });
     }
 
+    private void setSampleButtonHandler() {
+        Log.d(Tag, "setSampleButtonHandler()");
+
+        binding.sampleButton.setText(getString(R.string.sampleFirst));
+
+        binding.sampleButton.setOnClickListener(view -> {
+            Log.d(Tag, "- sample button touched");
+            writeCurrentSampleToLog();
+        });
+    }
+
     private void setMarkPositionButtonHandler() {
         Log.d(Tag, "setMarkPositionButtonHandler()");
 
@@ -810,7 +1000,9 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
             if (binding.saveLogToggleButton.isChecked()) {
                 Log.d(Tag, "- mark position while saving data to file");
                 positionCounter += 1;
+                sampleCounter = 0;
                 binding.markPositionButton.setText(getString(R.string.markPositionNext, positionCounter + 1));
+                binding.sampleButton.setText(getString(R.string.sampleFirst));
             } else {
                 Log.d(Tag, "- position not marked: not saving data to file");
                 if (positionCounter == 0) {
@@ -821,18 +1013,13 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
                 Toast.makeText(getApplicationContext(), getString(R.string.markPositionStartSaving), Toast.LENGTH_SHORT).show();
             }
 
-            if (binding.saveLogToggleButton.isChecked()) {
-                long currentTimestampNanoseconds = System.nanoTime(); // in nano seconds
-                if (currentTimestampNanoseconds >= startingTimestampNanoseconds) {
-                    timestampNanoseconds = currentTimestampNanoseconds - startingTimestampNanoseconds;
-                } else {
-                    timestampNanoseconds = (currentTimestampNanoseconds - startingTimestampNanoseconds) + Long.MAX_VALUE;
-                }
-                timestampSeconds = ((double) (timestampNanoseconds)) * 1e-9;
+            if (isLogFileOpen()) {
+                timestampSeconds = getTimestampSecondsFromStart();
 
                 try {
                     String logLine = String.format(Locale.US, "\nPOSI;%.3f;%d;%.8f;%.8f;%d;%d", timestampSeconds, positionCounter, 0.0, 0.0, 0, 0);
                     outputStreamWriter.write(logLine);
+                    outputStreamWriter.flush();
                 } catch (IOException e) {
                     e.printStackTrace();
                 }
@@ -898,7 +1085,7 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
                     String macAddressAsString = macAddress.toStandardString();
 
                     bleStringBuilder.append("\n\t-").append(macAddressAsString).append("\t\tRSS:").append(rssi).append("dBm").append("\t\tID: ").append(major).append(":").append(minor);
-                    if (binding.saveLogToggleButton.isChecked()) {
+                    if (isLogFileOpen()) {
                         long timestamp_ns_raw = System.nanoTime();
                         if (timestamp_ns_raw >= startingTimestampNanoseconds) {
                             timestampNanoseconds = timestamp_ns_raw - startingTimestampNanoseconds;
@@ -907,14 +1094,9 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
                         }
                         timestampSeconds = ((double) (timestampNanoseconds)) * 1E-9;  // nanoseconds to seconds
 
-                        try {
-                            // 'BLE4;AppTimestamp(s);"iBeacon";MAC;RSSI(dBm);MajorID;MinorID;'
-                            // 'BLE4;AppTimestamp(s);"Eddystone";MAC;RSSI(dBm);instanceID;OptionalTelemetry[voltage;temperature;uptime;count]'
-                            String string = String.format(Locale.US, "\nBLE4;%.3f;%s;%s;%d;%d;%d;%d;%s", timestampSeconds, "iBeacon", macAddressAsString, rssi, power, major, minor, uuid);
-                            outputStreamWriter.write(string);
-                        } catch (IOException e) {
-                            e.printStackTrace();
-                        }
+                        // 'BLE4;AppTimestamp(s);"iBeacon";MAC;RSSI(dBm);MajorID;MinorID;'
+                        // 'BLE4;AppTimestamp(s);"Eddystone";MAC;RSSI(dBm);instanceID;OptionalTelemetry[voltage;temperature;uptime;count]'
+                        latestIBeaconLogLine = String.format(Locale.US, "\nBLE4;%.3f;%s;%s;%d;%d;%d;%d;%s", timestampSeconds, "iBeacon", macAddressAsString, rssi, power, major, minor, uuid);
                     }
                 }
                 String text = "\tNumber of iBEACON BLE motes: " + bleItems + bleStringBuilder;
@@ -964,7 +1146,7 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
 
                     stringBuilder.append("\n\t-").append(macAddressAsString).append(",\t\tRSS:").append(rssi).append("dBm").append(",\t\tID: ").append(instanceID).append("\n  Vols:").append(voltage).append("\tTemp:").append(temperature).append("\tUpHours:").append(uptime).append("\tCount:").append(packetCounter);
 
-                    if (binding.saveLogToggleButton.isChecked()) {
+                    if (isLogFileOpen()) {
                         long timestamp_ns_raw = System.nanoTime();
                         if (timestamp_ns_raw >= startingTimestampNanoseconds) {
                             timestampNanoseconds = timestamp_ns_raw - startingTimestampNanoseconds;
@@ -973,14 +1155,9 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
                         }
                         timestampSeconds = ((double) (timestampNanoseconds)) * 1E-9;
 
-                        try {
-                            // 'BLE4;AppTimestamp(s);"iBeacon";MAC;RSSI(dBm);MajorID;MinorID;'
-                            // 'BLE4;AppTimestamp(s);"Eddystone";MAC;RSSI(dBm);instanceID;OptionalTelemetry[voltage;temperature;uptime;count]'
-                            String string = String.format(Locale.US, "\nBLE4;%.3f;%s;%s;%d;%s;%d;%.1f;%d;%d", timestampSeconds, "Eddystone", macAddressAsString, rssi, instanceID, voltage, temperature, uptime, packetCounter);
-                            outputStreamWriter.write(string);
-                        } catch (IOException e) {
-                            e.printStackTrace();
-                        }
+                        // 'BLE4;AppTimestamp(s);"iBeacon";MAC;RSSI(dBm);MajorID;MinorID;'
+                        // 'BLE4;AppTimestamp(s);"Eddystone";MAC;RSSI(dBm);instanceID;OptionalTelemetry[voltage;temperature;uptime;count]'
+                        latestEddystoneLogLine = String.format(Locale.US, "\nBLE4;%.3f;%s;%s;%d;%s;%d;%.1f;%d;%d", timestampSeconds, "Eddystone", macAddressAsString, rssi, instanceID, voltage, temperature, uptime, packetCounter);
                     }
                 }
                 String text = "\tNumber of EDDYSTONE BLE motes: " + eddystoneItems + stringBuilder;
@@ -1164,6 +1341,7 @@ public class MainActivity extends AppCompatActivity implements DataSensorEventLi
         }
 
         String status = dataSensor.getStatus(DataSensorStatusDestination.Screen);
+
         if (prologue.equals("") && status.equals("")) {
             return;
         }

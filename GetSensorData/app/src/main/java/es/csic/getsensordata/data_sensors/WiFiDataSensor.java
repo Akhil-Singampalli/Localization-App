@@ -161,6 +161,7 @@ public class WiFiDataSensor extends DataSensor {
                 }
                 extendedStatusForScreen = "\tNumber of Wifi APs: " + wiFiAccessPoints + statusForScreenStringBuilder;
                 statusForScreen = statusForScreenStringBuilder.toString();
+                statusForLog = statusForLogStringBuilder.toString();
 
                 if (timestamp - getPreviousSensorTimestampInSeconds() > 0.005) {
                     float measurementFrequency = (float) (0.99 * getMeasurementFrequency() + 0.01 / (timestamp - getPreviousSensorTimestampInSeconds()));

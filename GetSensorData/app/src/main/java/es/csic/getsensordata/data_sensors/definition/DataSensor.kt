@@ -36,6 +36,7 @@ abstract class DataSensor(
     var previousSensorTimestampInSeconds: Double = 0.0 // last time this sensor was used
     var previousSecondsFromEpoch: Double = 0.0 // last time this sensor updated its status
     var measurementFrequency: Float = 0.0f // how frequently should the sensor report its status
+    var enabledForLog: Boolean = true // should this sensor be written to the log file?
 
     abstract val isAvailable: Boolean // is the sensor available in this device?
     abstract val offersExtendedStatus: Boolean // does the sensor offer extended status information?
